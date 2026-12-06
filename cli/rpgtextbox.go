@@ -51,10 +51,6 @@ func GenerateTextBox(width, height int, themeDir, fontName string, dpi, fontSize
 	if err != nil {
 		return fmt.Errorf("text fetch error: %w", err)
 	}
-	gr, err := util.OpenFont(fontName)
-	if err != nil {
-		return fmt.Errorf("error opening font %s: %w", fontName, err)
-	}
 	fFontSize, err := strconv.ParseFloat(fontSize, 64)
 	if err != nil {
 		return fmt.Errorf("invalid float value for font size: %s", fontSize)
@@ -63,7 +59,10 @@ func GenerateTextBox(width, height int, themeDir, fontName string, dpi, fontSize
 	if err != nil {
 		return fmt.Errorf("invalid float value for dpi: %s", dpi)
 	}
-	grf := util.GetFontFace(fFontSize, fDpi, gr)
+	grf, err := util.GetFace(fontName, fFontSize, fDpi)
+	if err != nil {
+		return fmt.Errorf("error opening font %s: %w", fontName, err)
+	}
 	var t theme.Theme
 	baseTheme, err := cache.New(fromdirpng.New(themeDir, grf))
 	if err != nil {
