@@ -9,9 +9,10 @@ require (
 	golang.org/x/image v0.41.0
 )
 
-require github.com/arran4/spacemap v0.0.2
-
 require (
-	github.com/arran4/go-pattern v0.0.6 // indirect
-	golang.org/x/text v0.37.0 // indirect
+	github.com/arran4/go-pattern v0.0.7
+	github.com/arran4/spacemap v0.0.3
+	github.com/rivo/uniseg v0.4.7
 )
+
+require golang.org/x/text v0.37.0 // indirect

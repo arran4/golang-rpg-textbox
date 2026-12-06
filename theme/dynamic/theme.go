@@ -19,14 +19,22 @@ type t struct {
 	frameName  string
 	patternStr string
 	fontColor  string
+	extraFuncs dsl.FuncMap
 }
 
 func New(source cache.Source, frameName, patternStr, fontColor string) *t {
+	return NewWithFuncs(source, frameName, patternStr, fontColor, nil)
+}
+
+// NewWithFuncs creates a dynamic theme with optional extra pattern DSL commands
+// merged on top of pattern-cli's built-in commands.
+func NewWithFuncs(source cache.Source, frameName, patternStr, fontColor string, extraFuncs dsl.FuncMap) *t {
 	return &t{
 		Source:     source,
 		frameName:  frameName,
 		patternStr: patternStr,
 		fontColor:  fontColor,
+		extraFuncs: extraFuncs,
 	}
 }
 
@@ -52,6 +60,9 @@ func (t *t) Frame() image.Image {
 		}
 		fm := make(dsl.FuncMap)
 		pattern_cli.RegisterGeneratedCommands(fm)
+		for k, fn := range t.extraFuncs {
+			fm[k] = fn
+		}
 
 		bounds := fImg.Bounds()
 		bgImg, err := p.Execute(fm, image.NewRGBA(bounds))

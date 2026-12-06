@@ -132,13 +132,23 @@ type PostDrawer interface {
 	PostDraw(target wordwrap.Image, layout *SimpleLayout, ls []wordwrap.Line, options ...wordwrap.DrawOption) error
 }
 
+// TextWrapper defines the minimal wrapping and rendering contract required by TextBox.
+// Both *wordwrap.SimpleWrapper and external wrappers (such as golang-rich-text's Wrapper)
+// satisfy this interface without coupling golang-rpg-textbox to a specific rich-text module.
+type TextWrapper interface {
+	TextToRect(r image.Rectangle, ops ...wordwrap.FitterOption) ([]wordwrap.Line, image.Point, error)
+	RenderLines(i wordwrap.Image, ls []wordwrap.Line, at image.Point, options ...wordwrap.DrawOption) error
+	HasNext() bool
+}
+
 // TextBox is the main component for rendering RPG-style text boxes.
 type TextBox struct {
 	avatarLocation      AvatarLocations
 	moreChevronLocation MoreChevronLocations
 	theme               theme.Theme
 	wordwrapOptions     []wordwrap.WrapperOption
-	wrapper             *wordwrap.SimpleWrapper
+	wrapper             TextWrapper
+	measureFactory      func() TextWrapper
 	name                Name
 	nextPage            int
 	pages               []*Page
@@ -205,6 +215,33 @@ func WithWordwrapOption(opt wordwrap.WrapperOption) Option {
 	return &wordwrapOption{opt: opt}
 }
 
+type customBoxerOption struct {
+	boxer wordwrap.Boxer
+}
+
+func (c *customBoxerOption) apply(box *TextBox) {}
+
+// WithBoxer supplies a custom wordwrap.Boxer (for example, a golang-rich-text RichBoxer)
+// without requiring golang-rpg-textbox to depend on that package.
+func WithBoxer(b wordwrap.Boxer) Option {
+	return &customBoxerOption{boxer: b}
+}
+
+type wrapperOverrideOption struct {
+	wrapper TextWrapper
+}
+
+func (w *wrapperOverrideOption) apply(box *TextBox) {
+	if w.wrapper != nil {
+		box.wrapper = w.wrapper
+	}
+}
+
+// WithWrapper supplies a custom TextWrapper (such as a golang-rich-text Wrapper) directly.
+func WithWrapper(w TextWrapper) Option {
+	return &wrapperOverrideOption{wrapper: w}
+}
+
 // NewSimpleTextBox creates a TextBox with simple string content.
 // theme is required.
 // destSize is the intended size of the image, but can be updated per frame.
@@ -230,9 +267,14 @@ func NewRichTextBox(th theme.Theme, args ...interface{}) (*TextBox, error) {
 	destSize := image.Point{}
 	foundDestSize := false
 
+	var customBoxer wordwrap.Boxer
 	// Iterate args to find TextBox options and DestSize
 	for _, arg := range args {
 		switch a := arg.(type) {
+		case *customBoxerOption:
+			if a.boxer != nil {
+				customBoxer = a.boxer
+			}
 		case Option:
 			a.apply(tb)
 		case image.Point:
@@ -275,9 +317,18 @@ func NewRichTextBox(th theme.Theme, args ...interface{}) (*TextBox, error) {
 	for _, opt := range tb.wordwrapOptions {
 		wordwrapArgs = append(wordwrapArgs, opt)
 	}
+	if customBoxer != nil {
+		wordwrapArgs = append(wordwrapArgs, customBoxer)
+	}
 
 	if tb.wrapper == nil {
-		tb.wrapper = wordwrap.NewRichWrapper(wordwrapArgs...)
+		capturedArgs := append([]interface{}(nil), wordwrapArgs...)
+		tb.wrapper = wordwrap.NewRichWrapper(capturedArgs...)
+		if customBoxer == nil {
+			tb.measureFactory = func() TextWrapper {
+				return wordwrap.NewRichWrapper(append([]interface{}(nil), capturedArgs...)...)
+			}
+		}
 	}
 	destRect := image.Rectangle{
 		Min: image.Point{},
