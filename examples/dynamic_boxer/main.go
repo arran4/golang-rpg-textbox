@@ -47,14 +47,22 @@ func main() {
 	}
 
 	dst := image.NewRGBA(image.Rect(0, 0, 260, 100))
-	for i := 0; i < 30; i++ {
-		last, _, _, err := tb.DrawNextFrame(dst)
+	drawCalls := 0
+	totalSteps := 0
+	finished := false
+	for i := 0; i < 60; i++ {
+		last, _, wait, err := tb.DrawNextFrame(dst)
 		if err != nil {
 			panic(err)
 		}
-		if anim.IsComplete() && last {
+		if i == 0 {
+			totalSteps = anim.TotalSteps()
+		}
+		drawCalls++
+		if last && wait < 0 {
+			finished = true
 			break
 		}
 	}
-	fmt.Printf("Rendered custom dynamic+boxer textbox (steps=%d, complete=%v)\n", anim.TotalSteps(), anim.IsComplete())
+	fmt.Printf("Rendered custom dynamic+boxer textbox (drawCalls=%d, pageSteps=%d, finished=%v)\n", drawCalls, totalSteps, finished)
 }

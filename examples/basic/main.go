@@ -41,21 +41,25 @@ func main() {
 	draw.Draw(canvas, canvas.Bounds(), image.Black, image.Point{}, draw.Src)
 
 	steps := 0
+	page1Steps := 0
 	for {
-		lastPage, _, _, err := tb.DrawNextFrame(canvas)
+		lastPage, _, wait, err := tb.DrawNextFrame(canvas)
 		if err != nil {
 			panic(err)
+		}
+		if steps == 0 {
+			page1Steps = anim.TotalSteps()
 		}
 		steps++
 		if steps == 3 && !anim.IsComplete() {
 			anim.Complete()
 		}
-		if anim.IsComplete() && lastPage {
+		if lastPage && wait < 0 {
 			break
 		}
-		if steps > 100 {
+		if steps > 200 {
 			break
 		}
 	}
-	fmt.Printf("Rendered complete reveal in %d step(s) (totalSteps=%d)\n", steps, anim.TotalSteps())
+	fmt.Printf("Rendered complete reveal in %d draw call(s) (page1Steps=%d)\n", steps, page1Steps)
 }
