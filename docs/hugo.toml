@@ -1,0 +1,15 @@
+baseURL = "https://arran4.github.io/golang-rpg-textbox/"
+languageCode = "en-us"
+title = "golang-rpg-textbox"
+theme = "book"
+disableKinds = ["taxonomy", "term"]
+
+[params]
+  BookTheme = "auto"
+  BookSection = "docs"
+  BookToC = true
+  BookRepo = "https://github.com/arran4/golang-rpg-textbox"
+  BookEditPath = "edit/main/docs/content"
+
+[markup.goldmark.renderer]
+  unsafe = false

@@ -1,12 +1,12 @@
 module github.com/arran4/golang-rpg-textbox
 
-go 1.26
+go 1.26.0
 
 require (
 	github.com/arran4/golang-frame v0.0.7
 	github.com/arran4/golang-wordwrap v0.0.4
 	github.com/golang/freetype v0.0.0-20170609003504-e2365dfdc4a0
-	golang.org/x/image v0.41.0
+	golang.org/x/image v0.48.0
 )
 
 require (
@@ -15,4 +15,7 @@ require (
 	github.com/rivo/uniseg v0.4.7
 )
 
-require golang.org/x/text v0.37.0 // indirect
+require (
+	golang.org/x/sys v0.50.0 // indirect
+	golang.org/x/text v0.44.0 // indirect
+)
