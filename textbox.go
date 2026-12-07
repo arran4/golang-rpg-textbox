@@ -155,7 +155,7 @@ type TextBox struct {
 	avatarFit           AvatarFit
 	avatar              *avatar
 	postDraw            []PostDrawer
-	animation           AnimationMode
+	animation           AnimationRenderer
 	namePosition        NamePositions
 	nameBox             wordwrap.Box
 	spaceMap            SpaceMap
@@ -240,6 +240,60 @@ func (w *wrapperOverrideOption) apply(box *TextBox) {
 // WithWrapper supplies a custom TextWrapper (such as a golang-rich-text Wrapper) directly.
 func WithWrapper(w TextWrapper) Option {
 	return &wrapperOverrideOption{wrapper: w}
+}
+
+type wrapperFactoryOption struct {
+	factory func() TextWrapper
+}
+
+func (w *wrapperFactoryOption) apply(box *TextBox) {
+	if w.factory == nil {
+		return
+	}
+	box.measureFactory = w.factory
+	if box.wrapper == nil {
+		box.wrapper = w.factory()
+	}
+}
+
+// WithWrapperFactory supplies a constructor that creates fresh instances of a custom
+// TextWrapper so both TextBox layout and non-mutating MeasureFit work without internal cloning.
+func WithWrapperFactory(factory func() TextWrapper) Option {
+	return &wrapperFactoryOption{factory: factory}
+}
+
+type postDrawerOption struct {
+	pd PostDrawer
+}
+
+func (o *postDrawerOption) apply(box *TextBox) {
+	if o.pd != nil {
+		box.postDraw = append(box.postDraw, o.pd)
+	}
+}
+
+// WithPostDrawer attaches an external PostDrawer implementation to the TextBox.
+func WithPostDrawer(pd PostDrawer) Option {
+	return &postDrawerOption{pd: pd}
+}
+
+type animationModeOption struct {
+	am AnimationRenderer
+}
+
+func (o *animationModeOption) apply(box *TextBox) {
+	if o.am == nil {
+		return
+	}
+	if setter, ok := o.am.(interface{ SetTextBox(*TextBox) }); ok {
+		setter.SetTextBox(box)
+	}
+	box.animation = o.am
+}
+
+// WithAnimationMode configures an external AnimationRenderer (or AnimationMode) on the TextBox.
+func WithAnimationMode(am AnimationRenderer) Option {
+	return &animationModeOption{am: am}
 }
 
 // NewSimpleTextBox creates a TextBox with simple string content.
@@ -569,6 +623,20 @@ func (tb *TextBox) calculateCenterRect(destRect image.Rectangle) (image.Rectangl
 
 // drawFrame Draws the theme's frame
 func drawFrame(t theme.Theme, target wordwrap.Image, options ...wordwrap.DrawOption) error {
+	ttb := target.Bounds()
+	if sf, ok := t.(theme.SizedFrame); ok {
+		f, err := sf.FrameForBounds(ttb)
+		if err != nil {
+			return err
+		}
+		for _, option := range options {
+			if mapper, ok := option.(wordwrap.SourceImageMapper); ok {
+				f = mapper(f)
+			}
+		}
+		draw.Draw(target, ttb, f, f.Bounds().Min, draw.Over)
+		return nil
+	}
 	switch t := t.(type) {
 	case theme.Frame:
 		fc := t.FrameCenter()
@@ -579,7 +647,6 @@ func drawFrame(t theme.Theme, target wordwrap.Image, options ...wordwrap.DrawOpt
 				f = option(f)
 			}
 		}
-		ttb := target.Bounds()
 		fd := frame.NewFrame(ttb, f, fc, frame.Stretched)
 		draw.Draw(target, ttb, fd, fd.Bounds().Min, draw.Over)
 	default:

@@ -7,17 +7,15 @@ import (
 	"time"
 )
 
+// AnimationRenderer controls progressive frame rendering for TextBox.DrawNextFrame
+// without requiring unexported Option methods, so external packages can implement it directly.
+type AnimationRenderer interface {
+	DrawOption(target wordwrap.Image) (lastPage bool, userInputAccepted bool, wait time.Duration, err error)
+}
+
 // AnimationMode interface defining the optional animation. Used as an Option
 type AnimationMode interface {
-	// DrawOption draws with options.. Controls the drawing process to add extra frames and a delay to create an animation
-	// finished is true if you're on the last page
-	// userInputAccepted is if it's at the stage where you would typically accept user input (ie the animation is waiting
-	// user input, doesn't imply anything to do with the animation
-	// wait is either 0 or less, or the amount of time before the next animation phase
-	// err is err
-	// To determine if you're at the end the only way of doing it as of writing is to wait for; lastPage = true,
-	// userInputAccepted = false, wait = -1
-	DrawOption(target wordwrap.Image) (lastPage bool, userInputAccepted bool, wait time.Duration, err error)
+	AnimationRenderer
 	Option
 }
 

@@ -8,6 +8,7 @@ import (
 
 	"github.com/arran4/go-pattern/dsl"
 	pattern_cli "github.com/arran4/go-pattern/pkg/pattern-cli"
+	frame "github.com/arran4/golang-frame"
 	"github.com/arran4/golang-frame/frames"
 	"github.com/arran4/golang-rpg-textbox/theme"
 	"github.com/arran4/golang-rpg-textbox/theme/cache"
@@ -40,42 +41,73 @@ func NewWithFuncs(source cache.Source, frameName, patternStr, fontColor string, 
 
 var _ theme.Theme = (*t)(nil)
 var _ theme.Frame = (*t)(nil)
+var _ theme.SizedFrame = (*t)(nil)
 
-func (t *t) Frame() image.Image {
-	var fImg image.Image
+func (t *t) resolveFrameImage() (image.Image, error) {
 	if t.frameName != "" {
 		if def, ok := frames.ByName[t.frameName]; ok {
-			fImg = def.Image
-		} else {
-			panic(fmt.Sprintf("unknown frame: %s", t.frameName))
+			return def.Image, nil
 		}
-	} else {
-		fImg = t.Source.Frame()
+		return nil, fmt.Errorf("unknown frame: %s", t.frameName)
+	}
+	if t.Source == nil {
+		return nil, fmt.Errorf("dynamic theme has nil source theme")
+	}
+	return t.Source.Frame(), nil
+}
+
+// FrameForBounds renders the procedural pattern directly at the panel's full
+// destination resolution and overlays the stretched nine-slice border cleanly.
+func (t *t) FrameForBounds(dest image.Rectangle) (image.Image, error) {
+	fImg, err := t.resolveFrameImage()
+	if err != nil {
+		return nil, err
+	}
+	dest = dest.Canon()
+	if dest.Empty() {
+		return image.NewRGBA(dest), nil
+	}
+	fc := t.FrameCenter()
+	if t.patternStr == "" {
+		return frame.NewFrame(dest, fImg, fc, frame.Stretched), nil
+	}
+
+	p, err := dsl.Parse(t.patternStr)
+	if err != nil {
+		return nil, fmt.Errorf("invalid pattern %q: %w", t.patternStr, err)
+	}
+	fm := make(dsl.FuncMap)
+	pattern_cli.RegisterGeneratedCommands(fm)
+	for k, fn := range t.extraFuncs {
+		fm[k] = fn
+	}
+
+	bgImg, err := p.Execute(fm, image.NewRGBA(image.Rect(0, 0, dest.Dx(), dest.Dy())))
+	if err != nil {
+		return nil, fmt.Errorf("failed to execute pattern: %w", err)
+	}
+
+	result := image.NewRGBA(dest)
+	framed := frame.NewFrame(dest, fImg, fc, frame.Stretched, &frame.Section5{
+		Image:   bgImg,
+		Replace: true,
+	})
+	draw.Draw(result, dest, framed, dest.Min, draw.Src)
+	return result, nil
+}
+
+func (t *t) Frame() image.Image {
+	fImg, err := t.resolveFrameImage()
+	if err != nil {
+		panic(err)
 	}
 
 	if t.patternStr != "" {
-		p, err := dsl.Parse(t.patternStr)
+		res, err := t.FrameForBounds(fImg.Bounds())
 		if err != nil {
-			panic(fmt.Errorf("invalid pattern %q: %w", t.patternStr, err))
+			panic(err)
 		}
-		fm := make(dsl.FuncMap)
-		pattern_cli.RegisterGeneratedCommands(fm)
-		for k, fn := range t.extraFuncs {
-			fm[k] = fn
-		}
-
-		bounds := fImg.Bounds()
-		bgImg, err := p.Execute(fm, image.NewRGBA(bounds))
-		if err != nil {
-			panic(fmt.Errorf("failed to execute pattern: %w", err))
-		}
-
-		result := image.NewRGBA(bounds)
-		// Draw pattern
-		draw.Draw(result, bounds, bgImg, bgImg.Bounds().Min, draw.Src)
-		// Overlay frame
-		draw.Draw(result, bounds, fImg, bounds.Min, draw.Over)
-		return result
+		return res
 	}
 
 	return fImg
