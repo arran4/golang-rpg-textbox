@@ -157,7 +157,7 @@ jobs:
           persist-credentials: false
       - uses: peaceiris/actions-hugo@v3
         with:
-          hugo-version: '0.158.0'
+          hugo-version: '0.131.0'
           extended: true
       - name: Build site
         run: hugo --source docs --minify --baseURL 'https://arran4.github.io/golang-rpg-textbox/'
