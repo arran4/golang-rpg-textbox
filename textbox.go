@@ -132,20 +132,29 @@ type PostDrawer interface {
 	PostDraw(target wordwrap.Image, layout *SimpleLayout, ls []wordwrap.Line, options ...wordwrap.DrawOption) error
 }
 
+// TextWrapper defines the minimal wrapping and rendering contract required by TextBox.
+// Both *wordwrap.SimpleWrapper and custom wrappers can satisfy this interface.
+type TextWrapper interface {
+	TextToRect(r image.Rectangle, ops ...wordwrap.FitterOption) ([]wordwrap.Line, image.Point, error)
+	RenderLines(i wordwrap.Image, ls []wordwrap.Line, at image.Point, options ...wordwrap.DrawOption) error
+	HasNext() bool
+}
+
 // TextBox is the main component for rendering RPG-style text boxes.
 type TextBox struct {
 	avatarLocation      AvatarLocations
 	moreChevronLocation MoreChevronLocations
 	theme               theme.Theme
 	wordwrapOptions     []wordwrap.WrapperOption
-	wrapper             *wordwrap.SimpleWrapper
+	wrapper             TextWrapper
+	measureFactory      func() TextWrapper
 	name                Name
 	nextPage            int
 	pages               []*Page
 	avatarFit           AvatarFit
 	avatar              *avatar
 	postDraw            []PostDrawer
-	animation           AnimationMode
+	animation           AnimationRenderer
 	namePosition        NamePositions
 	nameBox             wordwrap.Box
 	spaceMap            SpaceMap
@@ -205,6 +214,86 @@ func WithWordwrapOption(opt wordwrap.WrapperOption) Option {
 	return &wordwrapOption{opt: opt}
 }
 
+type customBoxerOption struct {
+	boxer wordwrap.Boxer
+}
+
+func (c *customBoxerOption) apply(box *TextBox) {}
+
+// WithBoxer supplies a custom wordwrap.Boxer for extensions such as styled text.
+func WithBoxer(b wordwrap.Boxer) Option {
+	return &customBoxerOption{boxer: b}
+}
+
+type wrapperOverrideOption struct {
+	wrapper TextWrapper
+}
+
+func (w *wrapperOverrideOption) apply(box *TextBox) {
+	if w.wrapper != nil {
+		box.wrapper = w.wrapper
+	}
+}
+
+// WithWrapper supplies a custom TextWrapper directly.
+func WithWrapper(w TextWrapper) Option {
+	return &wrapperOverrideOption{wrapper: w}
+}
+
+type wrapperFactoryOption struct {
+	factory func() TextWrapper
+}
+
+func (w *wrapperFactoryOption) apply(box *TextBox) {
+	if w.factory == nil {
+		return
+	}
+	box.measureFactory = w.factory
+	if box.wrapper == nil {
+		box.wrapper = w.factory()
+	}
+}
+
+// WithWrapperFactory supplies a constructor that creates fresh instances of a custom
+// TextWrapper so both TextBox layout and non-mutating MeasureFit work without internal cloning.
+func WithWrapperFactory(factory func() TextWrapper) Option {
+	return &wrapperFactoryOption{factory: factory}
+}
+
+type postDrawerOption struct {
+	pd PostDrawer
+}
+
+func (o *postDrawerOption) apply(box *TextBox) {
+	if o.pd != nil {
+		box.postDraw = append(box.postDraw, o.pd)
+	}
+}
+
+// WithPostDrawer attaches an external PostDrawer implementation to the TextBox.
+func WithPostDrawer(pd PostDrawer) Option {
+	return &postDrawerOption{pd: pd}
+}
+
+type animationModeOption struct {
+	am AnimationRenderer
+}
+
+func (o *animationModeOption) apply(box *TextBox) {
+	if o.am == nil {
+		return
+	}
+	if setter, ok := o.am.(interface{ SetTextBox(*TextBox) }); ok {
+		setter.SetTextBox(box)
+	}
+	box.animation = o.am
+}
+
+// WithAnimationMode configures an external AnimationRenderer (or AnimationMode) on the TextBox.
+func WithAnimationMode(am AnimationRenderer) Option {
+	return &animationModeOption{am: am}
+}
+
 // NewSimpleTextBox creates a TextBox with simple string content.
 // theme is required.
 // destSize is the intended size of the image, but can be updated per frame.
@@ -230,9 +319,14 @@ func NewRichTextBox(th theme.Theme, args ...interface{}) (*TextBox, error) {
 	destSize := image.Point{}
 	foundDestSize := false
 
+	var customBoxer wordwrap.Boxer
 	// Iterate args to find TextBox options and DestSize
 	for _, arg := range args {
 		switch a := arg.(type) {
+		case *customBoxerOption:
+			if a.boxer != nil {
+				customBoxer = a.boxer
+			}
 		case Option:
 			a.apply(tb)
 		case image.Point:
@@ -275,9 +369,18 @@ func NewRichTextBox(th theme.Theme, args ...interface{}) (*TextBox, error) {
 	for _, opt := range tb.wordwrapOptions {
 		wordwrapArgs = append(wordwrapArgs, opt)
 	}
+	if customBoxer != nil {
+		wordwrapArgs = append(wordwrapArgs, customBoxer)
+	}
 
 	if tb.wrapper == nil {
-		tb.wrapper = wordwrap.NewRichWrapper(wordwrapArgs...)
+		capturedArgs := append([]interface{}(nil), wordwrapArgs...)
+		tb.wrapper = wordwrap.NewRichWrapper(capturedArgs...)
+		if customBoxer == nil {
+			tb.measureFactory = func() TextWrapper {
+				return wordwrap.NewRichWrapper(append([]interface{}(nil), capturedArgs...)...)
+			}
+		}
 	}
 	destRect := image.Rectangle{
 		Min: image.Point{},
@@ -518,6 +621,20 @@ func (tb *TextBox) calculateCenterRect(destRect image.Rectangle) (image.Rectangl
 
 // drawFrame Draws the theme's frame
 func drawFrame(t theme.Theme, target wordwrap.Image, options ...wordwrap.DrawOption) error {
+	ttb := target.Bounds()
+	if sf, ok := t.(theme.SizedFrame); ok {
+		f, err := sf.FrameForBounds(ttb)
+		if err != nil {
+			return err
+		}
+		for _, option := range options {
+			if mapper, ok := option.(wordwrap.SourceImageMapper); ok {
+				f = mapper(f)
+			}
+		}
+		draw.Draw(target, ttb, f, f.Bounds().Min, draw.Over)
+		return nil
+	}
 	switch t := t.(type) {
 	case theme.Frame:
 		fc := t.FrameCenter()
@@ -528,7 +645,6 @@ func drawFrame(t theme.Theme, target wordwrap.Image, options ...wordwrap.DrawOpt
 				f = option(f)
 			}
 		}
-		ttb := target.Bounds()
 		fd := frame.NewFrame(ttb, f, fc, frame.Stretched)
 		draw.Draw(target, ttb, fd, fd.Bounds().Min, draw.Over)
 	default:

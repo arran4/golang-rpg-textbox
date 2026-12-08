@@ -18,3 +18,10 @@ type Frame interface {
 	Frame() image.Image
 	FrameCenter() image.Rectangle
 }
+
+// SizedFrame is an optional interface that a theme may implement to render a
+// frame (such as a procedural background plus nine-slice border) directly at
+// the destination panel bounds without stretching a small base image.
+type SizedFrame interface {
+	FrameForBounds(dest image.Rectangle) (image.Image, error)
+}

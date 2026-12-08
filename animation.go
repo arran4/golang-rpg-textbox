@@ -7,17 +7,15 @@ import (
 	"time"
 )
 
+// AnimationRenderer controls progressive frame rendering for TextBox.DrawNextFrame
+// without requiring unexported Option methods, so external packages can implement it directly.
+type AnimationRenderer interface {
+	DrawOption(target wordwrap.Image) (lastPage bool, userInputAccepted bool, wait time.Duration, err error)
+}
+
 // AnimationMode interface defining the optional animation. Used as an Option
 type AnimationMode interface {
-	// DrawOption draws with options.. Controls the drawing process to add extra frames and a delay to create an animation
-	// finished is true if you're on the last page
-	// userInputAccepted is if it's at the stage where you would typically accept user input (ie the animation is waiting
-	// user input, doesn't imply anything to do with the animation
-	// wait is either 0 or less, or the amount of time before the next animation phase
-	// err is err
-	// To determine if you're at the end the only way of doing it as of writing is to wait for; lastPage = true,
-	// userInputAccepted = false, wait = -1
-	DrawOption(target wordwrap.Image) (lastPage bool, userInputAccepted bool, wait time.Duration, err error)
+	AnimationRenderer
 	Option
 }
 
@@ -29,15 +27,22 @@ type AlphaSourceImageMapper struct {
 	Multiplier float64
 }
 
-// At a possible wrong implementation of fading a text box
+// At returns a premultiplied RGBA64 color scaled by Multiplier (clamped to [0, 1])
+// so faded overlays preserve clean alpha transparency.
 func (asim *AlphaSourceImageMapper) At(x, y int) color.Color {
 	c := asim.Image.At(x, y)
 	r, g, b, a := c.RGBA()
+	mult := asim.Multiplier
+	if mult < 0 {
+		mult = 0
+	} else if mult > 1 {
+		mult = 1
+	}
 	return color.RGBA64{
-		A: uint16(a),
-		R: uint16(asim.Multiplier * float64(r)),
-		G: uint16(asim.Multiplier * float64(g)),
-		B: uint16(asim.Multiplier * float64(b)),
+		A: uint16(mult * float64(a)),
+		R: uint16(mult * float64(r)),
+		G: uint16(mult * float64(g)),
+		B: uint16(mult * float64(b)),
 	}
 }
 
@@ -227,79 +232,25 @@ func NewBoxByBoxAnimation() *BoxByBoxAnimation {
 	}
 }
 
-// LetterByLetterAnimation is an animation style in which each non-whitespace letter comes into visibility one by one
+// LetterByLetterAnimation is an animation style in which each extended grapheme cluster
+// (or atomic inline object) comes into visibility progressively over a pre-laid-out page.
 type LetterByLetterAnimation struct {
 	tb           *TextBox
 	boxNumber    int
 	letterNumber int
+	step         int
+	steps        []revealStep
+	plannedPage  *Page
+	segmenter    GraphemeSegmenter
 	layout       *SimpleLayout
 	page         *Page
-	// The function to calculate the wait time between each box
+	// The function to calculate the wait time between each step
 	WaitTimeFunc func(*LetterByLetterAnimation) time.Duration
 }
 
-// DrawOption draws with options.. Controls the drawing process to add extra frames, a wait time and more
-// finished is true if you're on the last page
-// userInputAccepted is if it's at the stage where you would typically accept user input (ie the animation is waiting
-// user input, doesn't imply anything to do with the animation
-// wait is either 0 or less, or the amount of time before the next animation phase
-// err is err
-// To determine if you're at the end the only way of doing it as of writing is to wait for; lastPage = true,
-// userInputAccepted = false, wait = -1
+// DrawOption draws the next animation frame onto target.
 func (lyl *LetterByLetterAnimation) DrawOption(target wordwrap.Image) (finished bool, userInputAccepted bool, waitTime time.Duration, err error) {
-	if lyl.layout == nil {
-		lyl.layout, lyl.page, err = lyl.tb.getNextPage(target.Bounds())
-		if err != nil {
-			return
-		}
-		if lyl.layout == nil || lyl.page == nil {
-			finished = true
-			waitTime = -1
-			return
-		}
-	}
-	var done bool
-	var opts []wordwrap.DrawOption
-
-	if lyl.boxNumber != lyl.page.boxCount {
-		opts = append(opts, wordwrap.BoxDrawMap(func(box wordwrap.Box, drawConfig *wordwrap.DrawConfig, stats *wordwrap.BoxPositionStats) wordwrap.Box {
-			if stats.PageBoxOffset == lyl.boxNumber {
-				if lyl.letterNumber == 0 {
-					lyl.letterNumber++
-					return nil
-				} else if box.Whitespace() || lyl.letterNumber >= len(box.TextValue()) {
-					lyl.boxNumber++
-					lyl.letterNumber = 0
-				} else if lyl.letterNumber <= len(box.TextValue()) {
-					b, _ := wordwrap.NewSimpleTextBox(box.FontDrawer(), box.TextValue()[:lyl.letterNumber])
-					lyl.letterNumber++
-					return b
-				}
-			}
-			if stats.PageBoxOffset < lyl.boxNumber {
-				return box
-			}
-			return nil
-		}))
-	}
-
-	done, err = lyl.tb.drawPage(target, lyl.layout, lyl.page, opts...)
-
-	if lyl.boxNumber >= lyl.page.boxCount {
-		finished = done
-		userInputAccepted = true
-		lyl.boxNumber = 0
-		lyl.letterNumber = 0
-		lyl.layout = nil
-		waitTime = -1
-	} else {
-		if lyl.WaitTimeFunc != nil {
-			waitTime = lyl.WaitTimeFunc(lyl)
-		} else {
-			waitTime = time.Second / 10
-		}
-	}
-	return
+	return lyl.drawStep(target)
 }
 
 // apply Set the location when used as an Option
@@ -311,10 +262,10 @@ func (lyl *LetterByLetterAnimation) apply(box *TextBox) {
 // Enforce the interface
 var _ AnimationMode = (*LetterByLetterAnimation)(nil)
 
-// NewLetterByLetterAnimation creates an animation style where one block comes on at one time. Use WaitTimeFunc to create
-// your own timing for each block
+// NewLetterByLetterAnimation creates a progressive extended-grapheme reveal animation.
 func NewLetterByLetterAnimation() *LetterByLetterAnimation {
 	return &LetterByLetterAnimation{
+		segmenter: UnisegSegmenter{},
 		WaitTimeFunc: func(byb *LetterByLetterAnimation) time.Duration {
 			return time.Second / 10
 		},
