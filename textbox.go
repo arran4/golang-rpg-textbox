@@ -133,8 +133,7 @@ type PostDrawer interface {
 }
 
 // TextWrapper defines the minimal wrapping and rendering contract required by TextBox.
-// Both *wordwrap.SimpleWrapper and external wrappers (such as golang-rich-text's Wrapper)
-// satisfy this interface without coupling golang-rpg-textbox to a specific rich-text module.
+// Both *wordwrap.SimpleWrapper and custom wrappers can satisfy this interface.
 type TextWrapper interface {
 	TextToRect(r image.Rectangle, ops ...wordwrap.FitterOption) ([]wordwrap.Line, image.Point, error)
 	RenderLines(i wordwrap.Image, ls []wordwrap.Line, at image.Point, options ...wordwrap.DrawOption) error
@@ -221,8 +220,7 @@ type customBoxerOption struct {
 
 func (c *customBoxerOption) apply(box *TextBox) {}
 
-// WithBoxer supplies a custom wordwrap.Boxer (for example, a golang-rich-text RichBoxer)
-// without requiring golang-rpg-textbox to depend on that package.
+// WithBoxer supplies a custom wordwrap.Boxer for extensions such as styled text.
 func WithBoxer(b wordwrap.Boxer) Option {
 	return &customBoxerOption{boxer: b}
 }
@@ -237,7 +235,7 @@ func (w *wrapperOverrideOption) apply(box *TextBox) {
 	}
 }
 
-// WithWrapper supplies a custom TextWrapper (such as a golang-rich-text Wrapper) directly.
+// WithWrapper supplies a custom TextWrapper directly.
 func WithWrapper(w TextWrapper) Option {
 	return &wrapperOverrideOption{wrapper: w}
 }
