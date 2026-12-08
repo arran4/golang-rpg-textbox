@@ -1,414 +1,335 @@
-# Agent rules for generation:
-# https://arran4.github.io/blog/post/2026/011-simplified-github-ci/
-# Built using this post as a reference/guide.
+# Canonical 043 single-file CI/CD workflow for arran4/golang-rpg-textbox
 name: CI/CD
 
 on:
   push:
     branches: [main, master]
-    # semantic version tags + rc/beta snapshots
     tags:
       - 'v*'
-      - 'v*.*.*'
-      - 'v*.*.*-rc*'
-      - 'v*.*.*-beta*'
-      - 'test-*'
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review, closed]
+    types: [opened, synchronize]
     branches: [main, master]
-  release:
-    types: [published]
   workflow_dispatch:
     inputs:
       mode:
         description: "Pipeline mode"
         required: true
-        default: "lint-fix"
+        default: "validate"
         type: choice
         options:
+          - validate
           - lint-fix
-          - build
           - release-major
           - release-minor
           - release-patch
-          - release-test
           - release-rc
           - release-alpha
-          - monthly-maintenance
+          - publish-tag
       release_version_override:
-        description: "Optional explicit release version (for example 2.4.0 or 2.4.0-rc.2)"
+        description: "Optional explicit release version (e.g. 0.1.0 or 0.1.0-rc.1)"
         required: false
         default: ""
         type: string
       allow_prs:
-        description: "Allow automation to open pull requests"
+        description: "Allow autofix to open a PR"
         required: false
         default: true
         type: boolean
   schedule:
-    # preferred heavy monthly run (quota reset strategy)
-    - cron: '17 19 1 * *'
-    # optional nightly lightweight checks
-    - cron: '41 19 * * *'
+    - cron: '0 19 1 * *'
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.event_name == 'pull_request' && format('{0}-pr-{1}', github.workflow, github.event.pull_request.number) || format('{0}-run-{1}', github.workflow, github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
-  contents: write
-  discussions: write
-  pull-requests: write
-  checks: write
-  packages: write
-  security-events: write
+  contents: read
 
 jobs:
   route:
     name: Route event
     runs-on: ubuntu-latest
     outputs:
-      run_code_checks: ${{ steps.route.outputs.run_code_checks }}
-      run_pr_meta_checks: ${{ steps.route.outputs.run_pr_meta_checks }}
-      run_cleanup: ${{ steps.route.outputs.run_cleanup }}
-      run_release: ${{ steps.route.outputs.run_release }}
-      is_monthly: ${{ steps.route.outputs.is_monthly }}
-      is_nightly: ${{ steps.route.outputs.is_nightly }}
+      validation: ${{ steps.route.outputs.validation }}
+      release: ${{ steps.route.outputs.release }}
+      publisher: ${{ steps.route.outputs.publisher }}
+      autofix: ${{ steps.route.outputs.autofix }}
+      maintenance: ${{ steps.route.outputs.maintenance }}
     steps:
       - id: route
         shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          INPUT_MODE: ${{ inputs.mode }}
         run: |
           set -euo pipefail
+          validation=false
+          release=false
+          publisher=false
+          autofix=false
+          maintenance=false
 
-          run_code_checks=false
-          run_pr_meta_checks=false
-          run_cleanup=false
-          run_release=false
-          is_monthly=false
-          is_nightly=false
-
-          case "${{ github.event_name }}" in
-            push)
-              run_code_checks=true
-              ;;
+          case "$EVENT_NAME" in
             pull_request)
-              if [[ "${{ github.event.action }}" == "closed" ]]; then
-                run_cleanup=true
+              validation=true
+              ;;
+            push)
+              if [[ "$REF_TYPE" == "tag" ]]; then
+                validation=true
+                publisher=true
               else
-                run_pr_meta_checks=true
-                # In practice, also run code checks on PRs so lint/fmt/vet/test
-                # show up directly in the PR UI. Use concurrency to collapse churn.
-                run_code_checks=true
-              fi
-              ;;
-            release)
-              run_release=true
-              ;;
-            workflow_dispatch)
-              run_code_checks=true
-              if [[ "${{ inputs.mode }}" == release-* ]]; then
-                run_release=true
-              fi
-              if [[ "${{ inputs.mode }}" == "monthly-maintenance" ]]; then
-                is_monthly=true
-              fi
-              if [[ "${{ inputs.mode }}" == "lint-fix" ]]; then
-                # Manual lint-fix acts as an on-demand nightly-style maintenance pass.
-                is_nightly=true
+                validation=true
               fi
               ;;
             schedule)
-              run_code_checks=true
-              if [[ "${{ github.event.schedule }}" == "17 19 1 * *" ]]; then
-                is_monthly=true
-              fi
-              if [[ "${{ github.event.schedule }}" == "41 19 * * *" ]]; then
-                is_nightly=true
-              fi
+              validation=true
+              maintenance=true
+              ;;
+            workflow_dispatch)
+              case "$INPUT_MODE" in
+                validate)
+                  validation=true
+                  ;;
+                lint-fix)
+                  autofix=true
+                  ;;
+                release-*)
+                  validation=true
+                  release=true
+                  ;;
+                publish-tag)
+                  validation=true
+                  publisher=true
+                  ;;
+              esac
               ;;
           esac
 
-          echo "run_code_checks=$run_code_checks" >> "$GITHUB_OUTPUT"
-          echo "run_pr_meta_checks=$run_pr_meta_checks" >> "$GITHUB_OUTPUT"
-          echo "run_cleanup=$run_cleanup" >> "$GITHUB_OUTPUT"
-          echo "run_release=$run_release" >> "$GITHUB_OUTPUT"
-          echo "is_monthly=$is_monthly" >> "$GITHUB_OUTPUT"
-          echo "is_nightly=$is_nightly" >> "$GITHUB_OUTPUT"
+          echo "validation=$validation" >> "$GITHUB_OUTPUT"
+          echo "release=$release" >> "$GITHUB_OUTPUT"
+          echo "publisher=$publisher" >> "$GITHUB_OUTPUT"
+          echo "autofix=$autofix" >> "$GITHUB_OUTPUT"
+          echo "maintenance=$maintenance" >> "$GITHUB_OUTPUT"
 
-  prepare-release-tag:
-    name: Prepare release tag
+  go-test:
+    name: Go test & vet
     needs: [route]
-    if: ${{ github.event_name == 'workflow_dispatch' && startsWith(inputs.mode, 'release-') }}
-    runs-on: ubuntu-latest
-    outputs:
-      release_tag: ${{ steps.tag.outputs.release_tag }}
-      next_version: ${{ steps.tag.outputs.next_version }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - name: Setup git-tag-inc
-        uses: arran4/git-tag-inc-action@v1
-        with:
-          mode: install
-      - id: tag
-        shell: bash
-        run: |
-          set -euo pipefail
-          git config --global user.name "github-actions[bot]"
-          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          MODE="${{ inputs.mode }}"
-          OVERRIDE="${{ inputs.release_version_override }}"
-
-          if [[ -n "$OVERRIDE" ]]; then
-            # Accept "1.2.3" or "v1.2.3" override input.
-            OVERRIDE="${OVERRIDE#v}"
-            next_tag="v$OVERRIDE"
-          else
-            case "$MODE" in
-              release-major) level="major"; suffix="" ;;
-              release-minor) level="minor"; suffix="" ;;
-              release-patch) level="patch"; suffix="" ;;
-              release-test)  level="patch"; suffix="test" ;;
-              release-rc)    level="patch"; suffix="rc" ;;
-              release-alpha) level="patch"; suffix="alpha" ;;
-              *) echo "Unsupported release mode: $MODE"; exit 1 ;;
-            esac
-            if command -v git-tag-inc >/dev/null 2>&1; then
-              level="${level#-}"
-              args=(-print-version-only "$level")
-              [[ -n "$suffix" ]] && args+=("$suffix")
-              next_tag=$(git-tag-inc "${args[@]}")
-            else
-              git fetch --tags --force
-              latest=$(git tag -l 'v*' | sed 's/^v//' | sort -V | tail -n 1)
-              [[ -z "$latest" ]] && latest='0.0.0'
-
-              if command -v npx >/dev/null 2>&1; then
-                case "$level" in
-                  major) bumped=$(npx --yes semver "$latest" -i major) ;;
-                  minor) bumped=$(npx --yes semver "$latest" -i minor) ;;
-                  *) bumped=$(npx --yes semver "$latest" -i patch) ;;
-                esac
-                next_tag="v${bumped}"
-              else
-                base="${latest%%-*}"
-                IFS='.' read -r maj min pat <<< "$base"
-                case "$level" in
-                  major) maj=$((maj+1)); min=0; pat=0 ;;
-                  minor) min=$((min+1)); pat=0 ;;
-                  *) pat=$((pat+1)) ;;
-                esac
-                next_tag="v${maj}.${min}.${pat}"
-              fi
-
-              if [[ -n "$suffix" ]]; then
-                next_tag="${next_tag}-${suffix}.1"
-              fi
-            fi
-          fi
-
-          [[ "$next_tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?$ ]] || {
-            echo "Invalid tag format: $next_tag" >&2
-            exit 1
-          }
-          git fetch --tags --force
-          if git rev-parse "$next_tag" >/dev/null 2>&1; then
-            echo "Tag already exists: $next_tag" >&2
-            echo "Choose a new mode or set release_version_override." >&2
-            exit 1
-          fi
-
-          echo "release_tag=$next_tag" >> "$GITHUB_OUTPUT"
-          clean_tag="${next_tag#v}"; clean_tag="${clean_tag%%-*}"
-          IFS='.' read -r maj min pat <<< "$clean_tag"
-          echo "next_version=${maj:-0}.${min:-0}.$(( ${pat:-0} + 1 ))-SNAPSHOT" >> "$GITHUB_OUTPUT"
-
-  gitleaks:
-    name: Secret scan
-    needs: [route]
-    if: ${{ needs.route.outputs.run_cleanup != 'true' && (needs.route.outputs.is_nightly == 'true' || needs.route.outputs.is_monthly == 'true') }}
+    if: ${{ needs.route.outputs.validation == 'true' }}
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - uses: gitleaks/gitleaks-action@v2
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-  dependency-review:
-    name: Dependency review (public/full)
-    needs: [route]
-    if: ${{ github.event_name == 'pull_request' && github.event.action != 'closed' }}
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/dependency-review-action@v4
-
-  golangci:
-    name: lint
-    needs: [route]
-    if: ${{ needs.route.outputs.run_code_checks == 'true' }}
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-go@v6
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
           cache: true
-      - name: golangci-lint
-        uses: golangci/golangci-lint-action@v9
+      - name: Test & Vet
+        run: |
+          go test -race ./...
+          go vet ./...
+      - name: Build Examples
+        run: go build -o /dev/null ./examples/...
+
+  golangci:
+    name: golangci-lint
+    needs: [route]
+    if: ${{ needs.route.outputs.validation == 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - uses: golangci/golangci-lint-action@v9
         with:
           version: latest
 
-  go-test:
-    name: Go lint/test (${{ matrix.os }})
-    needs: [route, golangci]
-    if: ${{ needs.route.outputs.run_code_checks == 'true' }}
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest]
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v6
-        with:
-          go-version-file: go.mod
-          cache: true
-      - name: Test
-        run: go test ./... -v
-
-  go-vet:
-    name: Go vet
+  docs-build:
+    name: Build Hugo documentation
     needs: [route]
-    if: ${{ needs.route.outputs.run_code_checks == 'true' }}
+    if: ${{ needs.route.outputs.validation == 'true' }}
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v6
+      - uses: actions/checkout@v7
         with:
-          go-version-file: go.mod
-          cache: true
-      - run: go vet ./...
+          submodules: recursive
+          persist-credentials: false
+      - uses: peaceiris/actions-hugo@v3
+        with:
+          hugo-version: '0.131.0'
+          extended: true
+      - name: Build site
+        run: hugo --source docs --minify --baseURL 'https://arran4.github.io/golang-rpg-textbox/'
+      - name: Verify built site
+        run: python3 docs/scripts/verify-site.py
+      - name: Upload Pages artifact
+        if: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && github.event.repository.private == false }}
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: ./docs/public
 
-  go-fmt-pr:
-    name: go fmt -> PR (manual dispatch)
-    needs: [route]
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'lint-fix' && inputs.allow_prs == true }}
+  docs-deploy:
+    name: Deploy GitHub Pages
+    needs: [docs-build]
+    if: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && github.event.repository.private == false }}
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v6
-        with:
-          go-version-file: go.mod
-      - name: Run go fmt
-        run: go fmt ./...
-      - name: Create PR if go fmt changed files
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          git diff --quiet && { echo "No fmt changes"; exit 0; }
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          BRANCH="ci/gofmt/${{ github.run_id }}"
-          git checkout -b "$BRANCH"
-          git add -A
-          git commit -m "ci: go fmt"
-          git push origin "$BRANCH"
-          gh pr create --title "ci: go fmt" --body "Automated go fmt from manual dispatch." --head "$BRANCH"
+      - name: Deploy site
+        id: deployment
+        uses: actions/deploy-pages@v5
 
   autofix:
-    name: Auto-format and open PR
+    name: Autofix formatting
     needs: [route]
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'lint-fix' && inputs.allow_prs == true }}
+    if: ${{ needs.route.outputs.autofix == 'true' }}
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
     steps:
-      - uses: actions/checkout@v4
-      - name: Setup Go (if needed)
-        uses: actions/setup-go@v6
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+      - run: go fmt ./...
+      - if: ${{ inputs.allow_prs == true }}
+        uses: peter-evans/create-pull-request@v7
+        with:
+          commit-message: "ci: go fmt"
+          title: "ci: automated formatting"
+          branch: ci/autofix-${{ github.run_id }}
 
-      - name: Run autofix formatters
-        shell: bash
-        run: |
-          set -euo pipefail
-          if true; then
-            go fix ./... || true
-            go fmt ./... || true
-          fi
-
-      - name: Create PR if changes exist
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          if git diff --quiet; then
-            echo "No changes; exiting."
-            exit 0
-          fi
-
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-
-          PARENT_PR="${{ github.event.pull_request.number || 'none' }}"
-          BRANCH="ci/autofix/${{ github.run_id }}-parent-${PARENT_PR}"
-
-          git checkout -b "$BRANCH"
-          git add -A
-          git commit -m "ci: automated formatting fixes"
-          git push origin "$BRANCH"
-
-          gh pr create \
-            --title "ci: automated formatting fixes" \
-            --body "Automated formatting pass. Parent-PR: ${PARENT_PR}" \
-            --head "$BRANCH"
-
-  cleanup-autofix-prs:
-    name: Cleanup autofix PRs on parent close
-    needs: [route]
-    if: ${{ needs.route.outputs.run_cleanup == 'true' }}
+  release-ready:
+    name: Release readiness gate
+    needs: [route, go-test, golangci, docs-build]
+    if: ${{ always() && (needs.route.outputs.release == 'true' || needs.route.outputs.publisher == 'true') }}
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          PARENT_PR: ${{ github.event.pull_request.number }}
+      - name: Verify required checks succeeded
+        shell: bash
+        env:
+          GO_TEST_RESULT: ${{ needs.go-test.result }}
+          LINT_RESULT: ${{ needs.golangci.result }}
+          DOCS_RESULT: ${{ needs.docs-build.result }}
         run: |
           set -euo pipefail
-          gh pr list --state open --search "in:title ci:" --json number,headRefName,body | \
-            jq -r '.[] | select(.body | contains("Parent-PR: '"$PARENT_PR"'")) | [.number, .headRefName] | @tsv' | \
-            while IFS=$'	' read -r pr branch; do
-              gh pr close "$pr" --comment "Closing auto-fix PR because parent PR #$PARENT_PR was closed."
-              git push origin --delete "$branch" || true
-            done
+          [[ "$GO_TEST_RESULT" == "success" ]]
+          [[ "$LINT_RESULT" == "success" ]]
+          [[ "$DOCS_RESULT" == "success" ]]
+
+  prepare-release-tag:
+    name: Prepare release tag
+    needs: [route, release-ready]
+    if: ${{ needs.route.outputs.release == 'true' && needs.release-ready.result == 'success' }}
+    runs-on: ubuntu-latest
+    concurrency:
+      group: ${{ github.workflow }}-release-preparation
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Install git-tag-inc
+        run: go install github.com/arran4/git-tag-inc/cmd/git-tag-inc@v1.3.10
+      - name: Compute, verify, and push tag
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_MODE: ${{ inputs.mode }}
+          INPUT_OVERRIDE: ${{ inputs.release_version_override }}
+        run: |
+          set -euo pipefail
+          export PATH="$(go env GOPATH)/bin:$PATH"
+          AUTHORITATIVE_BRANCH="${GITHUB_REF#refs/heads/}"
+          if [[ "$AUTHORITATIVE_BRANCH" != "main" && "$AUTHORITATIVE_BRANCH" != "master" ]]; then
+            echo "Error: Releases must run from main or master." >&2
+            exit 1
+          fi
+          git fetch origin "$AUTHORITATIVE_BRANCH" --tags
+          ORIGIN_SHA=$(git rev-parse "origin/$AUTHORITATIVE_BRANCH")
+          if [[ "$ORIGIN_SHA" != "$GITHUB_SHA" ]]; then
+            echo "Error: origin/$AUTHORITATIVE_BRANCH moved ($ORIGIN_SHA != $GITHUB_SHA)." >&2
+            exit 1
+          fi
+
+          if [[ -n "$INPUT_OVERRIDE" ]]; then
+            TAG="v${INPUT_OVERRIDE#v}"
+            if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.]+)?$ ]]; then
+              echo "Error: Invalid version override: $INPUT_OVERRIDE" >&2
+              exit 1
+            fi
+          else
+            INC_ARGS=()
+            case "$INPUT_MODE" in
+              release-major) INC_ARGS=(-major) ;;
+              release-minor) INC_ARGS=(-minor) ;;
+              release-patch) INC_ARGS=(-patch) ;;
+              release-rc)    INC_ARGS=(-prerelease rc) ;;
+              release-alpha) INC_ARGS=(-prerelease alpha) ;;
+              *) echo "Unsupported mode: $INPUT_MODE" >&2; exit 1 ;;
+            esac
+            TAG=$(git-tag-inc "${INC_ARGS[@]}")
+          fi
+
+          EXISTING=$(git ls-remote --tags origin "refs/tags/${TAG}^{}" "refs/tags/${TAG}" | head -n1 | awk '{print $1}' || true)
+          if [[ -n "$EXISTING" ]]; then
+            if [[ "$EXISTING" != "$GITHUB_SHA" ]]; then
+              echo "Error: Tag $TAG already points to $EXISTING, not $GITHUB_SHA." >&2
+              exit 1
+            fi
+          else
+            git fetch origin "$AUTHORITATIVE_BRANCH"
+            ORIGIN_SHA2=$(git rev-parse "origin/$AUTHORITATIVE_BRANCH")
+            if [[ "$ORIGIN_SHA2" != "$GITHUB_SHA" ]]; then
+              echo "Error: Race detected before tag push." >&2
+              exit 1
+            fi
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git tag -a "$TAG" -m "Release $TAG" "$GITHUB_SHA"
+            git push origin "refs/tags/$TAG"
+          fi
+
+          gh workflow run "ci.yml" --ref "$TAG" -f mode="publish-tag"
 
   goreleaser:
     name: GoReleaser
-    needs: [route, go-test, prepare-release-tag]
-    if: ${{ (((github.event_name == 'push') && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && startsWith(inputs.mode, 'release-'))) }}
+    needs: [route, release-ready]
+    if: ${{ needs.route.outputs.publisher == 'true' && needs.release-ready.result == 'success' && startsWith(github.ref, 'refs/tags/v') }}
     runs-on: ubuntu-latest
+    concurrency:
+      group: ${{ github.workflow }}-publish-${{ github.ref }}
+      cancel-in-progress: false
+    permissions:
+      contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - uses: actions/setup-go@v6
+          fetch-tags: true
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
-      - name: Tag commit for release (workflow_dispatch)
-        if: ${{ github.event_name == 'workflow_dispatch' && startsWith(inputs.mode, 'release-') }}
-        run: git tag -f ${{ needs.prepare-release-tag.outputs.release_tag }}
       - name: Run GoReleaser
-        uses: goreleaser/goreleaser-action@v6
+        uses: goreleaser/goreleaser-action@v7
         with:
           distribution: goreleaser
           version: '~> v2'
-          args: >-
-            release --clean
-            ${{ (github.event_name == 'workflow_dispatch' && (inputs.mode == 'release-test' || inputs.mode == 'release-rc' || inputs.mode == 'release-alpha')) && '--snapshot' || '' }}
+          args: release --clean
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GORELEASER_CURRENT_TAG: ${{ needs.prepare-release-tag.outputs.release_tag }}
+          GORELEASER_CURRENT_TAG: ${{ github.ref_name }}

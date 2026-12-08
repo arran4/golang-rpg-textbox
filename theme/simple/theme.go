@@ -6,9 +6,9 @@ import (
 	"sync"
 
 	"github.com/arran4/golang-rpg-textbox/theme"
-	"github.com/golang/freetype/truetype"
 	"golang.org/x/image/font"
 	"golang.org/x/image/font/gofont/goregular"
+	"golang.org/x/image/font/opentype"
 	"image"
 	"image/png"
 )
@@ -83,14 +83,17 @@ func (t *t) Avatar() image.Image {
 
 func (t *t) FontFace() font.Face {
 	fontFaceOnce.Do(func() {
-		f, err := truetype.Parse(goregular.TTF)
+		f, err := opentype.Parse(goregular.TTF)
 		if err != nil {
 			panic(err)
 		}
-		fontFace = truetype.NewFace(f, &truetype.Options{
+		fontFace, err = opentype.NewFace(f, &opentype.FaceOptions{
 			Size: 16,
 			DPI:  75,
 		})
+		if err != nil {
+			panic(err)
+		}
 	})
 	return fontFace
 }
